@@ -1,6 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { addEvent } from "../lib/events/store";
+import { createGoogleStudentToken, GOOGLE_STUDENT_COOKIE } from "../lib/auth/google-oauth";
 import { POST } from "../app/api/students/register/route";
 import { POST as generatePass } from "../app/api/qr/generate/route";
 import type { BAEvent } from "../types/events";
@@ -51,18 +52,30 @@ const valid = {
   firstName: "Juan",
   lastName: "Dela Cruz",
   studentIdNumber: "2022001234",
-  email: "juan.delacruz@ua.edu.ph",
   section: "MM-2A",
   eventId: OPEN_EVENT_ID,
 };
 
 let ipCounter = 0;
-function register(body: unknown) {
+function register(body: unknown, googleEmail: string | null = "juan.delacruz@ua.edu.ph") {
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    "x-forwarded-for": `10.0.0.${++ipCounter}`,
+  };
+  if (googleEmail) {
+    const token = createGoogleStudentToken({
+      sub: `sub-${googleEmail}`,
+      email: googleEmail,
+      firstName: "Juan",
+      lastName: "Dela Cruz",
+    });
+    headers.cookie = `${GOOGLE_STUDENT_COOKIE}=${token}`;
+  }
   // A fresh address per request keeps the per-IP limiter out of the way.
   return POST(
     new NextRequest("http://localhost/api/students/register", {
       method: "POST",
-      headers: { "content-type": "application/json", "x-forwarded-for": `10.0.0.${++ipCounter}` },
+      headers,
       body: JSON.stringify(body),
     })
   );
@@ -70,7 +83,7 @@ function register(body: unknown) {
 
 /** What the (in-memory) store holds for a student ID. */
 function stored(id: string) {
-  return (globalThis as unknown as { __ba_students?: Map<string, { firstName: string; lastName: string; section: string }> }).__ba_students?.get(id);
+  return (globalThis as unknown as { __ba_students?: Map<string, { firstName: string; lastName: string; email: string; section: string }> }).__ba_students?.get(id);
 }
 
 describe("POST /api/students/register", () => {
@@ -90,13 +103,32 @@ describe("POST /api/students/register", () => {
     (globalThis as { __ba_students?: unknown }).__ba_students = undefined;
   });
 
-  it("saves a registration and returns its id", async () => {
+  it("saves a registration using the verified Google OAuth email and returns its id", async () => {
     const res = await register(valid);
     expect(res.status).toBe(200);
-    expect(typeof (await res.json()).id).toBe("string");
+    const body = await res.json();
+    expect(typeof body.id).toBe("string");
+    expect(body.email).toBe("juan.delacruz@ua.edu.ph");
+    expect(stored(valid.studentIdNumber)?.email).toBe("juan.delacruz@ua.edu.ph");
   });
 
-  it("refuses to register a student ID a second time, even with the same name and email", async () => {
+  it("requires a verified @ua.edu.ph Google OAuth session for new registrations", async () => {
+    const res = await register(valid, null);
+    expect(res.status).toBe(401);
+    const body = await res.json();
+    expect(body.fieldErrors.email).toMatch(/ua\.edu\.ph/i);
+    expect(stored(valid.studentIdNumber)).toBeUndefined();
+  });
+
+  it("ignores any manual email supplied in the request body in favor of the verified Google OAuth session", async () => {
+    const res = await register({ ...valid, email: "spoofed@ua.edu.ph" }, "real.student@ua.edu.ph");
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.email).toBe("real.student@ua.edu.ph");
+    expect(stored(valid.studentIdNumber)?.email).toBe("real.student@ua.edu.ph");
+  });
+
+  it("refuses to register a student ID a second time, even with the same name and Google email", async () => {
     const first = await (await register(valid)).json();
     const again = await register(valid);
     expect(again.status).toBe(409);
@@ -112,17 +144,27 @@ describe("POST /api/students/register", () => {
     expect(stored(valid.studentIdNumber)?.section).toBe("MM-2A");
   });
 
-  it("rejects an email that belongs to a different student ID", async () => {
+  it("rejects a Google email that belongs to a different student ID", async () => {
     await register(valid);
     const res = await register({ ...valid, studentIdNumber: "2022009999" });
     expect(res.status).toBe(409);
     expect((await res.json()).fieldErrors.email).toMatch(/already registered/i);
   });
 
-  it("rejects non-university emails with a field error", async () => {
-    const res = await register({ ...valid, email: "juan@gmail.com" });
-    expect(res.status).toBe(400);
-    expect((await res.json()).fieldErrors.email).toMatch(/ua\.edu\.ph/);
+  it("rejects non-university emails even if forged into a token", async () => {
+    const badToken = createGoogleStudentToken({ sub: "1", email: "juan@gmail.com", firstName: "Juan", lastName: "Dela Cruz" });
+    const res = await POST(
+      new NextRequest("http://localhost/api/students/register", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-forwarded-for": `10.0.0.${++ipCounter}`,
+          cookie: `${GOOGLE_STUDENT_COOKIE}=${badToken}`,
+        },
+        body: JSON.stringify(valid),
+      })
+    );
+    expect(res.status).toBe(401);
   });
 
   it("rejects a section that isn't on the list", async () => {
@@ -141,17 +183,20 @@ describe("POST /api/students/register", () => {
 
   it("fails instead of faking success in production when Supabase isn't configured", async () => {
     vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("ADMIN_SESSION_SECRET", "prod-secret-for-test-only-not-published");
     try {
       const res = await register(valid);
       expect(res.status).toBe(503);
       expect((await res.json()).error).toMatch(/database isn't connected/i);
     } finally {
       vi.stubEnv("NODE_ENV", "test");
+      vi.stubEnv("ADMIN_SESSION_SECRET", "");
     }
   });
 
   describe("a student ID belongs to one student", () => {
-    const other = { ...valid, firstName: "Mario", lastName: "Reyes", email: "mario.reyes@ua.edu.ph" };
+    const other = { ...valid, firstName: "Mario", lastName: "Reyes" };
+    const otherEmail = "mario.reyes@ua.edu.ph";
 
     it("gives the registering device an edit key", async () => {
       const body = await (await register(valid)).json();
@@ -162,7 +207,7 @@ describe("POST /api/students/register", () => {
     it("refuses a different name on a student ID that is taken, and leaves the first student alone", async () => {
       await register(valid);
       for (const mode of ["register", "update", "restore"]) {
-        const res = await register({ ...other, mode });
+        const res = await register({ ...other, mode }, otherEmail);
         expect(res.status).toBe(409);
         const body = await res.json();
         expect(body.fieldErrors.studentIdNumber).toMatch(/already registered to another student/i);
@@ -173,7 +218,7 @@ describe("POST /api/students/register", () => {
       expect(stored(valid.studentIdNumber)).toMatchObject({ firstName: "Juan", lastName: "Dela Cruz" });
     });
 
-    it("lets the device that registered edit its details, only as an explicit update with its key", async () => {
+    it("lets the device that registered edit its details with its key, even without an active Google cookie", async () => {
       const { editToken } = await (await register(valid)).json();
 
       // The key alone isn't enough: a plain registration of the same ID is still refused.
@@ -181,10 +226,16 @@ describe("POST /api/students/register", () => {
       expect(asNew.status).toBe(409);
       expect(stored(valid.studentIdNumber)?.firstName).toBe("Juan");
 
-      const res = await register({ ...valid, firstName: "Juanito", section: "MM-3A", mode: "update", editToken });
+      const res = await register({ ...valid, firstName: "Juanito", section: "MM-3A", mode: "update", editToken }, null);
       expect(res.status).toBe(200);
-      expect((await res.json()).editToken).toBeUndefined();
-      expect(stored(valid.studentIdNumber)).toMatchObject({ firstName: "Juanito", section: "MM-3A" });
+      const body = await res.json();
+      expect(body.editToken).toBeUndefined();
+      expect(body.email).toBe("juan.delacruz@ua.edu.ph");
+      expect(stored(valid.studentIdNumber)).toMatchObject({
+        firstName: "Juanito",
+        section: "MM-3A",
+        email: "juan.delacruz@ua.edu.ph",
+      });
     });
 
     it("refuses an update with a wrong or missing edit key", async () => {
@@ -196,11 +247,15 @@ describe("POST /api/students/register", () => {
       expect(stored(valid.studentIdNumber)?.firstName).toBe("Juan");
     });
 
-    it("offers to restore only when the name and email match, and restores only when asked", async () => {
+    it("offers to restore only when the name and Google email match, and requires Google OAuth to restore", async () => {
       const first = await (await register(valid)).json();
-      const sameStudent = { ...valid, firstName: "  JUAN ", lastName: "dela   cruz", email: "Juan.DelaCruz@ua.edu.ph", section: "MM-2B" };
+      const sameStudent = { ...valid, firstName: "  JUAN ", lastName: "dela   cruz", section: "MM-2B" };
 
-      // A new phone registering again: refused, with the offer.
+      // Restoring without a verified Google cookie is refused.
+      const noOAuth = await register({ ...sameStudent, mode: "restore" }, null);
+      expect(noOAuth.status).toBe(401);
+
+      // A new phone registering again with the same Google account: refused, with the offer.
       const refused = await register(sameStudent);
       expect(refused.status).toBe(409);
       expect((await refused.json()).canRestore).toBe(true);
@@ -222,16 +277,22 @@ describe("POST /api/students/register", () => {
 
     it("doesn't let one student's edit key change another student ID", async () => {
       const mine = await (await register(valid)).json();
-      await register({ ...other, studentIdNumber: "2022001235" });
+      await register({ ...other, studentIdNumber: "2022001235" }, otherEmail);
       const res = await register({ ...valid, studentIdNumber: "2022001235", firstName: "Hijack", mode: "update", editToken: mine.editToken });
       expect(res.status).toBe(409);
       expect(stored("2022001235")?.firstName).toBe("Mario");
     });
 
     it("lets only one of two simultaneous registrations take the ID", async () => {
-      const results = await Promise.all([register(valid), register({ ...other, studentIdNumber: valid.studentIdNumber })]);
+      const results = await Promise.all([
+        register(valid),
+        register({ ...other, studentIdNumber: valid.studentIdNumber }, otherEmail),
+      ]);
       expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
-      const twins = await Promise.all([register({ ...valid, studentIdNumber: "2022004444", email: "twin@ua.edu.ph" }), register({ ...valid, studentIdNumber: "2022004444", email: "twin@ua.edu.ph" })]);
+      const twins = await Promise.all([
+        register({ ...valid, studentIdNumber: "2022004444" }, "twin@ua.edu.ph"),
+        register({ ...valid, studentIdNumber: "2022004444" }, "twin@ua.edu.ph"),
+      ]);
       expect(twins.map((r) => r.status).sort()).toEqual([200, 409]);
     });
 

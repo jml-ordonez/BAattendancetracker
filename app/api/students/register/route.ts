@@ -1,17 +1,19 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { registrableEvents, registrationIsOpen, registrationOpensAt } from "@/lib/attendance/schedule";
+import { getGoogleStudentSession } from "@/lib/auth/google-oauth";
 import { EventStoreError, getEvent } from "@/lib/events/store";
 import { formatLocalDateTime } from "@/lib/events/windows";
 import { clientIp, jsonError, parseBody } from "@/lib/http";
 import { saveStudent, StudentStoreError } from "@/lib/students/store";
-import { deriveMajorFromSection, studentRegistrationSchema, yearLevelForSection } from "@/lib/validation";
+import { deriveMajorFromSection, studentProfileInputSchema, UA_EMAIL_PATTERN, yearLevelForSection } from "@/lib/validation";
 
 /**
  * The registration form, plus what the device is doing (a new registration unless it says
  * otherwise) and the edit key it was given when it registered.
+ * Email is never accepted from the body; it comes exclusively from the verified Google OAuth cookie.
  */
-const bodySchema = studentRegistrationSchema.extend({
+const bodySchema = studentProfileInputSchema.extend({
   mode: z.enum(["register", "update", "restore"]).default("register"),
   editToken: z.string().trim().max(100).optional(),
 });
@@ -39,8 +41,9 @@ function rateLimited(ip: string): boolean {
 }
 
 /**
- * Saves a student's registration. Public: students have no accounts, so the
- * body is checked again here and the program and year come from the section.
+ * Saves a student's registration. Requires a verified @ua.edu.ph Google OAuth
+ * session cookie for new registrations and restores; existing devices may also
+ * update their own profile with their edit key.
  */
 export async function POST(request: NextRequest) {
   if (rateLimited(clientIp(request))) {
@@ -49,7 +52,19 @@ export async function POST(request: NextRequest) {
 
   const parsed = await parseBody(request, bodySchema);
   if ("response" in parsed) return parsed.response;
-  const { firstName, lastName, studentIdNumber, email, section, eventId, editToken, mode } = parsed.data;
+  const { firstName, lastName, studentIdNumber, section, eventId, editToken, mode } = parsed.data;
+
+  const googleUser = getGoogleStudentSession(request);
+  if (mode !== "update" && !googleUser) {
+    return jsonError("Sign in with your @ua.edu.ph Google account first.", 401, {
+      fieldErrors: { email: "Sign in with your @ua.edu.ph Google account." },
+    });
+  }
+  if (googleUser && !UA_EMAIL_PATTERN.test(googleUser.email)) {
+    return jsonError("Only @ua.edu.ph Google accounts are allowed.", 403, {
+      fieldErrors: { email: "Only @ua.edu.ph Google accounts are allowed." },
+    });
+  }
 
   try {
     const event = await getEvent(eventId);
@@ -68,7 +83,7 @@ export async function POST(request: NextRequest) {
         studentIdNumber,
         firstName: firstName.replace(/\s+/g, " "),
         lastName: lastName.replace(/\s+/g, " "),
-        email,
+        email: googleUser?.email,
         majorCode: deriveMajorFromSection(section),
         yearLevel: yearLevelForSection(section)!,
         section,
@@ -78,7 +93,10 @@ export async function POST(request: NextRequest) {
       mode
     );
     // The edit key is only returned when it is new; the device keeps the one it has otherwise.
-    return NextResponse.json({ id: student.id, ...(issued ? { editToken: issued } : {}) }, { headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json(
+      { id: student.id, email: student.email, ...(issued ? { editToken: issued } : {}) },
+      { headers: { "Cache-Control": "no-store" } }
+    );
   } catch (error) {
     if (error instanceof StudentStoreError) {
       return jsonError(error.message, error.status, {

@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { ArrowLeft, ArrowRight, CalendarDays, MapPin, PencilLine, RefreshCw, ShieldCheck, Sun } from "lucide-react";
 import { BrandMark } from "@/components/ui/BrandMark";
 import { SelectField } from "@/components/ui/Field";
@@ -15,29 +16,56 @@ import { formatDateTime, formatDay, formatStudentId, formatTime } from "@/lib/fo
 import { isKnownSection } from "@/lib/validation";
 import type { BAEvent } from "@/types/events";
 
+function StudentAuthQuerySync({ onOpen }: { onOpen: (oauthError: string | null) => void }) {
+  const searchParams = useSearchParams();
+  const auth = searchParams.get("auth");
+  const oauthError = searchParams.get("oauth_error");
+
+  useEffect(() => {
+    if (auth !== "student") return;
+    window.history.replaceState(null, "", window.location.pathname);
+    onOpen(oauthError);
+  }, [auth, oauthError, onOpen]);
+
+  return null;
+}
+
 export default function StudentQRPage() {
   const student = useRegisteredStudent();
   const [editing, setEditing] = useState(false);
+  const [oauthError, setOAuthError] = useState<string | null>(null);
   const { events, error: eventsError, reload } = useEvents();
   const [chosen, setChosen] = useState<string | null>(null);
   /** Showing the event picker in place of the pass ("Change event"). */
   const [picking, setPicking] = useState(false);
+
+  const handleOAuthReturn = useCallback((err: string | null) => {
+    setOAuthError(err);
+    setEditing(true);
+  }, []);
 
   // Only the sessions of the event the student registered for.
   const registeredEventId = student?.eventId;
   const sessions = useMemo(() => (events && registeredEventId ? liveSessionsOf(events, registeredEventId) : []), [events, registeredEventId]);
   const active = sessions.find((s) => s.session.id === chosen) ?? sessions.find((s) => s.state === "open") ?? sessions[0] ?? null;
 
-  if (student === undefined) return <div className="min-h-dvh bg-card" aria-busy="true" />;
+  const querySync = (
+    <Suspense fallback={null}>
+      <StudentAuthQuerySync onOpen={handleOAuthReturn} />
+    </Suspense>
+  );
+
+  if (student === undefined) return <>{querySync}<div className="min-h-dvh bg-card" aria-busy="true" /></>;
 
   if (!student) {
     return (
       <div className="flex min-h-dvh items-center justify-center bg-paper p-5">
+        {querySync}
         <div className="animate-rise w-full max-w-md rounded-2xl border border-line bg-card p-7 text-center sm:p-9">
           <BrandMark className="mx-auto h-12 w-12" />
           <h1 className="mt-5 font-display text-[1.75rem] font-semibold leading-tight">Register to get your pass</h1>
           <p className="mt-2 leading-relaxed text-ink-soft">
-            Enter your student details once on this phone. Your attendance pass appears right after. No account or password.
+            Sign in with your @ua.edu.ph Google account and enter your student details once on this phone. Your attendance pass appears right after.
           </p>
           <button type="button" onClick={() => setEditing(true)} className={`${btn.primary} mt-7 h-12 w-full`}>
             Register now
@@ -47,13 +75,23 @@ export default function StudentQRPage() {
             Back to start
           </Link>
         </div>
-        <StudentRegisterModal isOpen={editing} onClose={() => setEditing(false)} goToPass={false} />
+        <StudentRegisterModal
+          isOpen={editing}
+          onClose={() => {
+            setEditing(false);
+            setOAuthError(null);
+          }}
+          goToPass={false}
+          returnTo="/student/qr"
+          initialOAuthError={oauthError}
+        />
       </div>
     );
   }
 
   return (
     <div className="min-h-dvh bg-card">
+      {querySync}
       <header className="border-b border-line bg-card">
         <div className="mx-auto flex h-16 max-w-xl items-center justify-between gap-3 px-4">
           <Link href="/" className="flex items-center gap-3 rounded-lg py-1" aria-label="BA Attendance home">
@@ -182,7 +220,16 @@ export default function StudentQRPage() {
         </ul>
       </main>
 
-      <StudentRegisterModal isOpen={editing} onClose={() => setEditing(false)} goToPass={false} />
+      <StudentRegisterModal
+        isOpen={editing}
+        onClose={() => {
+          setEditing(false);
+          setOAuthError(null);
+        }}
+        goToPass={false}
+        returnTo="/student/qr"
+        initialOAuthError={oauthError}
+      />
     </div>
   );
 }

@@ -20,6 +20,7 @@ const PUBLISHED_VALUES = new Set([
   "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
   "ba-attendance-dev-session-secret",
   "ba-attendance-dev-csv-secret",
+  "ba-attendance-dev-google-secret",
   "masteradmin2526",
   "admin123",
 ]);

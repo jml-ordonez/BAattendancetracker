@@ -10,10 +10,10 @@ Built with Next.js (App Router), React, TypeScript, Tailwind CSS and Supabase (P
 
 | Who | What they do | Where |
 | --- | --- | --- |
-| Student | Registers (no account or password) and shows a QR pass | `/`, `/student/qr` |
+| Student | Signs in with `@ua.edu.ph` Google OAuth, registers once, and shows a QR pass | `/`, `/student/qr` |
 | Staff | Signs in, creates events, scans passes, corrects and exports records | `/admin/*` |
 
-- Students have no logins. A student ID is protected by a private edit key kept on the phone that registered it.
+- Students verify their `@ua.edu.ph` university email with Google OAuth (Authorization Code Flow with PKCE). A student ID is protected by a private edit key kept on the phone that registered it.
 - Staff sessions are a signed, httpOnly cookie, checked in `proxy.ts` and in every staff API route.
 - All database access happens on the server with the Supabase service role. Row Level Security is on for every table, so the public (anon) key can read nothing.
 
@@ -40,6 +40,9 @@ Copy `.env.example` to `.env.local` and fill it in. Set the same names in your h
 | `ADMIN_PASSWORD` | See below | Password of the built-in administrator |
 | `ADMIN_USERNAME`, `ADMIN_EMAIL` | No | Built-in administrator's username and email (default `admin`, `admin@ua.edu.ph`) |
 | `NEXT_PUBLIC_APP_URL` | No | Site address, used in password-reset links |
+| `GOOGLE_CLIENT_ID` | Yes (for student sign-in) | Google OAuth 2.0 Web Client ID |
+| `GOOGLE_CLIENT_SECRET` | Yes (for student sign-in) | Google OAuth 2.0 Web Client Secret |
+| `GOOGLE_REDIRECT_URI` | No | Optional callback override (defaults to `<origin>/api/auth/google/callback`) |
 | `APP_TIMEZONE` | No | Time zone for messages and reports (default `Asia/Manila`) |
 | `QR_KEY_VERSION` | No | Key label stored in each pass (default `k1`) |
 

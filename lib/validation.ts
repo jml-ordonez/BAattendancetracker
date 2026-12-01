@@ -120,6 +120,9 @@ export const studentRegistrationSchema = z.object({
   eventId: z.string().trim().min(1, "Choose the event you're attending."),
 });
 
+/** Client-submitted profile fields; email comes exclusively from the verified Google OAuth session. */
+export const studentProfileInputSchema = studentRegistrationSchema.omit({ email: true });
+
 /** Free text that must say something: trimmed, inner whitespace collapsed, at least one letter or digit. */
 const textSchema = (min: number, max: number, tooShort: string, tooLong: string) =>
   z

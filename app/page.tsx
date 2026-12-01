@@ -36,19 +36,20 @@ const rise = (i: number) => ({ "--i": i }) as React.CSSProperties;
 function AuthQuerySync({
   onAuthParam,
 }: {
-  onAuthParam: (kind: ModalKind, nextPath: string | null) => void;
+  onAuthParam: (kind: ModalKind, nextPath: string | null, oauthError: string | null) => void;
 }) {
   const searchParams = useSearchParams();
   const auth = searchParams.get("auth");
   const nextParam = searchParams.get("next");
+  const oauthError = searchParams.get("oauth_error");
 
   useEffect(() => {
     if (!auth) return;
     const validNext = nextParam && nextParam.startsWith("/admin/") ? nextParam : null;
     const kind: ModalKind = auth === "admin" ? "admin" : auth === "student" ? "register" : null;
     window.history.replaceState(null, "", window.location.pathname);
-    onAuthParam(kind, validNext);
-  }, [auth, nextParam, onAuthParam]);
+    onAuthParam(kind, validNext, oauthError);
+  }, [auth, nextParam, oauthError, onAuthParam]);
 
   return null;
 }
@@ -57,6 +58,7 @@ export default function LandingPage() {
   const router = useRouter();
   const [modal, setModal] = useState<ModalKind>(null);
   const [next, setNext] = useState<string | null>(null);
+  const [oauthError, setOAuthError] = useState<string | null>(null);
   const [adminSession, setAdminSession] = useState<AdminIdentity | null>(null);
   const [signingOutAdmin, setSigningOutAdmin] = useState(false);
   const student = useRegisteredStudent();
@@ -93,8 +95,9 @@ export default function LandingPage() {
   }, [student, router]);
 
   const handleAuthParam = useCallback(
-    async (kind: ModalKind, nextPath: string | null) => {
+    async (kind: ModalKind, nextPath: string | null, oauthErr: string | null) => {
       setNext(nextPath);
+      setOAuthError(oauthErr);
       if (kind === "admin") {
         const active = await checkAdminSession();
         if (active) {
@@ -106,6 +109,11 @@ export default function LandingPage() {
     },
     [checkAdminSession]
   );
+
+  const handleClearStudent = () => {
+    clearStudentRegistration();
+    void fetch("/api/auth/google/logout", { method: "POST", cache: "no-store" }).catch(() => {});
+  };
 
   const handleAdminSignOut = async () => {
     setSigningOutAdmin(true);
@@ -195,7 +203,7 @@ export default function LandingPage() {
                     Students
                   </h3>
                   <p className="mt-1 text-[15px] text-ink/75">
-                    {student ? "Your pass is ready on this device." : "No account or password needed."}
+                    {student ? "Your pass is ready on this device." : "Verified with your @ua.edu.ph Google account."}
                   </p>
                 </div>
                 <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-white/45" aria-hidden="true">
@@ -243,7 +251,7 @@ export default function LandingPage() {
                     </button>
                     <button
                       type="button"
-                      onClick={clearStudentRegistration}
+                      onClick={handleClearStudent}
                       className="press h-10 rounded-md px-2 text-muted hover:text-rose"
                     >
                       Not you? Remove
@@ -346,7 +354,15 @@ export default function LandingPage() {
         </div>
       </main>
 
-      <StudentRegisterModal isOpen={modal === "register"} onClose={() => setModal(null)} />
+      <StudentRegisterModal
+        isOpen={modal === "register"}
+        onClose={() => {
+          setModal(null);
+          setOAuthError(null);
+        }}
+        returnTo="/"
+        initialOAuthError={oauthError}
+      />
       <AdminLoginModal
         isOpen={modal === "admin"}
         onClose={() => setModal(null)}

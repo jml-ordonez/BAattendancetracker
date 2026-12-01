@@ -47,6 +47,8 @@ export interface StudentInput {
   eventId: string;
 }
 
+export type SaveStudentInput = Omit<StudentInput, "email"> & { email?: string };
+
 export interface StudentRecord extends StudentInput {
   id: string;
   registeredAt: string;
@@ -142,10 +144,11 @@ type Decision = { kind: "create" } | { kind: "update"; rotate: boolean } | { kin
  * - Everything else, including every "register": refuse. `canRestore` tells the form whether
  *   to offer "restore" (only when the name and email already match).
  */
-function decide(existing: StoredStudent | null, input: StudentInput, presented: string | undefined, mode: SaveMode): Decision {
+function decide(existing: StoredStudent | null, input: SaveStudentInput, presented: string | undefined, mode: SaveMode): Decision {
   if (!existing) return { kind: "create" };
   if (mode === "update" && tokenMatches(presented, existing.editTokenHash)) return { kind: "update", rotate: false };
-  const sameIdentity = same(existing.firstName, input.firstName) && same(existing.lastName, input.lastName) && same(existing.email, input.email);
+  const sameIdentity =
+    !!input.email && same(existing.firstName, input.firstName) && same(existing.lastName, input.lastName) && same(existing.email, input.email);
   if (mode === "restore" && sameIdentity) return { kind: "update", rotate: true };
   return { kind: "taken", canRestore: sameIdentity };
 }
@@ -175,7 +178,7 @@ function dbError(error: { code?: string; message: string }): StudentStoreError {
  * Creates the student, or updates their details when the caller is allowed to
  * (see `decide`). `presentedToken` is the edit key this device was given earlier.
  */
-export async function saveStudent(input: StudentInput, presentedToken?: string, mode: SaveMode = "register"): Promise<SaveStudentResult> {
+export async function saveStudent(input: SaveStudentInput, presentedToken?: string, mode: SaveMode = "register"): Promise<SaveStudentResult> {
   if (!supabaseConfigured()) {
     // Memory is for tests and offline demos only. In production it would report success
     // for a registration that disappears on the next restart, so fail instead.
@@ -190,17 +193,29 @@ export async function saveStudent(input: StudentInput, presentedToken?: string, 
   return saveInSupabase(input, presentedToken, mode, 0);
 }
 
-function saveInMemory(input: StudentInput, presentedToken: string | undefined, mode: SaveMode): SaveStudentResult {
+function resolveEmail(existing: StoredStudent | null, input: SaveStudentInput, decision: Decision): string {
+  const email = input.email ?? (existing && decision.kind === "update" && !decision.rotate ? existing.email : undefined);
+  if (!email) {
+    throw new StudentStoreError("Sign in with your @ua.edu.ph Google account first.", 401, {
+      email: "Sign in with your @ua.edu.ph Google account.",
+    });
+  }
+  return email;
+}
+
+function saveInMemory(input: SaveStudentInput, presentedToken: string | undefined, mode: SaveMode): SaveStudentResult {
   const map = memory();
   const existing = map.get(input.studentIdNumber) ?? null;
   const decision = decide(existing, input, presentedToken, mode);
   if (decision.kind === "taken") throw idTakenError(decision.canRestore);
-  if ([...map.values()].some((s) => s.email === input.email && s.studentIdNumber !== input.studentIdNumber)) throw emailTakenError();
+  const email = resolveEmail(existing, input, decision);
+  if ([...map.values()].some((s) => s.email === email && s.studentIdNumber !== input.studentIdNumber)) throw emailTakenError();
 
   const now = new Date().toISOString();
   const token = decision.kind === "create" || decision.rotate ? newToken() : undefined;
   const student: StudentRecord = {
     ...input,
+    email,
     id: existing?.id ?? crypto.randomUUID(),
     registeredAt: existing?.registeredAt ?? now,
     updatedAt: now,
@@ -209,25 +224,22 @@ function saveInMemory(input: StudentInput, presentedToken: string | undefined, m
   return { student, editToken: token };
 }
 
-async function saveInSupabase(input: StudentInput, presentedToken: string | undefined, mode: SaveMode, attempt: number): Promise<SaveStudentResult> {
+async function saveInSupabase(input: SaveStudentInput, presentedToken: string | undefined, mode: SaveMode, attempt: number): Promise<SaveStudentResult> {
   const sb = createAdminClient();
   const { data, error: readError } = await sb.from("students").select("*").eq("student_id_number", input.studentIdNumber).maybeSingle();
   if (readError) throw dbError(readError);
   const row = data as StudentRow | null;
 
-  const decision = decide(
-    row && { ...fromRow(row), editTokenHash: row.edit_token_hash },
-    input,
-    presentedToken,
-    mode
-  );
+  const existing = row ? { ...fromRow(row), editTokenHash: row.edit_token_hash } : null;
+  const decision = decide(existing, input, presentedToken, mode);
   if (decision.kind === "taken") throw idTakenError(decision.canRestore);
+  const email = resolveEmail(existing, input, decision);
 
   const token = decision.kind === "create" || decision.rotate ? newToken() : undefined;
   const fields = {
     first_name: input.firstName,
     last_name: input.lastName,
-    email: input.email,
+    email,
     major_code: input.majorCode,
     year_level: input.yearLevel,
     section: input.section,
